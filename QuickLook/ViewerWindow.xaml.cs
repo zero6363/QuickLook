@@ -130,6 +130,8 @@ public partial class ViewerWindow : Window
             ViewWindowManager.GetInstance().ReloadPreview();
         };
 
+        buttonDelete.Click += (_, _) => DeleteCurrentFile();
+
         buttonWindowStatus.Click += (_, _) =>
             WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
 
@@ -167,6 +169,7 @@ public partial class ViewerWindow : Window
         buttonOpenWith.ToolTip = TranslationHelper.Get("MW_OpenWithMenu");
         buttonShare.ToolTip = TranslationHelper.Get("MW_Share");
         buttonReload.ToolTip = TranslationHelper.Get("MW_Reload", failsafe: "Reload");
+        buttonDelete.ToolTip = TranslationHelper.Get("MW_Delete", failsafe: "Delete");
         buttonMore.ToolTip = TranslationHelper.Get("MW_More", failsafe: "More");
         moreItemReload.Header = TranslationHelper.Get("MW_Reload");
         moreItemCopyAsPath.Header = TranslationHelper.Get("InfoPanelMoreItem_CopyAsPath");

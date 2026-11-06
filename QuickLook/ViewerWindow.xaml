@@ -125,6 +125,11 @@
                             DockPanel.Dock="Right"
                             Style="{StaticResource CaptionButtonStyle}"
                             ToolTip="Reload" />
+                    <Button x:Name="buttonDelete"
+                            Content="&#xE74D;"
+                            DockPanel.Dock="Right"
+                            Style="{StaticResource CaptionButtonStyle}"
+                            ToolTip="Delete" />
                     <Button x:Name="buttonMore"
                             Content="&#xE712;"
                             DockPanel.Dock="Right"

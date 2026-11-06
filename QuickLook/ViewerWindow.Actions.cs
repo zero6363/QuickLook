@@ -36,6 +36,7 @@ using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Wpf.Ui.Controls;
+using Wpf.Ui.Violeta.Controls;
 using WinForms = System.Windows.Forms;
 using MenuItem = System.Windows.Controls.MenuItem;
 
@@ -65,6 +66,42 @@ public partial class ViewerWindow
     {
         Run();
         Close();
+    }
+
+    internal void DeleteCurrentFile()
+    {
+        if (string.IsNullOrEmpty(_path) || (!File.Exists(_path) && !Directory.Exists(_path)))
+            return;
+
+        var fileName = Path.GetFileName(_path);
+
+        var confirm = System.Windows.MessageBox.Show(
+            this,
+            string.Format(TranslationHelper.Get("MW_DeleteConfirm",
+                failsafe: "Are you sure you want to move '{0}' to the Recycle Bin?"), fileName),
+            TranslationHelper.Get("MW_DeleteTitle", failsafe: "Delete"),
+            System.Windows.MessageBoxButton.YesNo,
+            System.Windows.MessageBoxImage.Warning,
+            System.Windows.MessageBoxResult.No);
+
+        if (confirm != System.Windows.MessageBoxResult.Yes)
+            return;
+
+        try
+        {
+            RecycleBinHelper.SendToRecycleBin(_path);
+
+            Toast.Success(string.Format(TranslationHelper.Get("MW_DeleteSucc",
+                failsafe: "Moved to Recycle Bin"), fileName));
+
+            Close();
+        }
+        catch (Exception e)
+        {
+            Debug.WriteLine(e);
+            Toast.Warning(TranslationHelper.Get("MW_DeleteFail",
+                failsafe: "Failed to delete. The file may be in use by another program."));
+        }
     }
 
     internal void ToggleFullscreen()
@@ -277,6 +314,11 @@ public partial class ViewerWindow
     {
         _path = path;
         Plugin = matchedPlugin;
+
+        // Only show the Delete button for real files/directories (hide for virtual items)
+        buttonDelete.Visibility = (File.Exists(path) || Directory.Exists(path))
+            ? Visibility.Visible
+            : Visibility.Collapsed;
 
         ContextObject.Reset();
 
