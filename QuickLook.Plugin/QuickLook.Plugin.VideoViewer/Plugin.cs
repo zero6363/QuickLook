@@ -97,10 +97,12 @@ public sealed class Plugin : IViewer
             // Parse "90.000" as 90 in every culture, avoiding 90000 (de-DE) or 0 (ru-RU).
             double.TryParse(_mediaInfo.Get(StreamKind.Video, 0, "Rotation"), NumberStyles.Float, CultureInfo.InvariantCulture, out var rotation);
 
+            // mpv backend reserves 32px for the always-visible titlebar and
+            // adds a 36px control bar below the video.
             var windowSize = new Size
             {
                 Width = Math.Max(100, width == 0 ? 1366 : width),
-                Height = Math.Max(100, height == 0 ? 768 : height)
+                Height = Math.Max(168, (height == 0 ? 768 : height) + 68)
             };
 
             if (rotation % 180 != 0)
@@ -108,9 +110,15 @@ public sealed class Plugin : IViewer
 
             context.SetPreferredSizeFit(windowSize, 0.8);
 
-            context.TitlebarAutoHide = true;
+            // Keep QuickLook's caption visible. mpv renders in a Win32 child
+            // window, so the content must not overlap the titlebar or it will
+            // cover the pin / stay-on-top / delete buttons.
+            context.TitlebarAutoHide = false;
+            context.TitlebarOverlap = false;
             context.Theme = Themes.Dark;
-            context.TitlebarBlurVisibility = true;
+            // Blur behind the titlebar forces extra DWM composition over the
+            // video surface; disable it for the mpv backend.
+            context.TitlebarBlurVisibility = false;
         }
         else // audio
         {
@@ -118,11 +126,10 @@ public sealed class Plugin : IViewer
 
             context.CanResize = false;
             context.TitlebarAutoHide = false;
+            context.TitlebarOverlap = true;
             context.TitlebarBlurVisibility = false;
             context.TitlebarColourVisibility = false;
         }
-
-        context.TitlebarOverlap = true;
     }
 
     public void View(string path, ContextObject context)

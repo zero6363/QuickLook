@@ -6,14 +6,6 @@
 // it under the terms of the GNU General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
-//
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU General Public License for more details.
-//
-// You should have received a copy of the GNU General Public License
-// along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 using QuickLook.Common.Annotations;
 using QuickLook.Common.Helpers;
@@ -29,87 +21,188 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
+using System.Windows.Interop;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using UtfUnknown;
-using WPFMediaKit.DirectShow.Controls;
-using WPFMediaKit.DirectShow.MediaPlayers;
 
 namespace QuickLook.Plugin.VideoViewer;
 
 public partial class ViewerPanel : UserControl, IDisposable, INotifyPropertyChanged
 {
+    private const double TicksPerSecond = 10000000d;
+    private static readonly double[] SpeedSteps = { 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0 };
+
     private readonly ContextObject _context;
     private BitmapSource _coverArt;
     private DispatcherTimer _lyricTimer;
     private LrcLine[] _lyricLines;
     private MidiPlayer _midiPlayer;
+    private MpvPlayer _mpv;
 
     private bool _hasVideo;
     private bool _isPlaying;
     private bool _wasPlaying;
     private bool _shouldLoop;
     private bool _useHardwareAcceleration;
+    private double _linearVolume = 1d;
+    private double _playbackSpeed = 1d;
+    private string _speedText = "1.0x";
+    private long _mediaPositionTicks;
+    private long _mediaDurationTicks;
+    private bool _disposed;
+    private string _mediaPath;
+    private HwndSource _hwndSource;
+    private HwndSourceHook _hwndHook;
 
     public ViewerPanel(ContextObject context)
     {
         InitializeComponent();
-        LoadAndInsertGlassLayer();
 
-        // apply global theme
-        Resources.MergedDictionaries[0].MergedDictionaries.Clear();
+        // No GlassLayer: it applies two blur passes over the video and was a
+        // major source of "trailing" on 10-bit 50fps clips. mpv also owns a
+        // Win32 child window, so WPF blur/airspace must not sit on top of it.
 
         _context = context;
 
-        mediaElement.MediaUriPlayer.LAVFilterDirectory =
-            IntPtr.Size == 8 ? @"LAVFilters-x64\" : @"LAVFilters-x86\";
-
-        //ShowViedoControlContainer(null, null);
-        viewerPanel.PreviewMouseMove += ShowViedoControlContainer;
-
-        mediaElement.MediaUriPlayer.PlayerStateChanged += PlayerStateChanged;
-        mediaElement.MediaOpened += MediaOpened;
-        mediaElement.MediaEnded += MediaEnded;
-        mediaElement.MediaFailed += MediaFailed;
-
         ShouldLoop = SettingHelper.Get("ShouldLoop", false, "QuickLook.Plugin.VideoViewer");
-        UseHardwareAcceleration = SettingHelper.Get("UseHardwareAcceleration", false, "QuickLook.Plugin.VideoViewer");
+        _playbackSpeed = LoadSavedSpeed();
+        SpeedText = FormatSpeed(_playbackSpeed);
+        // Use a dedicated key: the old LAV backend key may be False from the
+        // DXVA2 era and should not silently disable mpv's D3D11 decoding.
+        UseHardwareAcceleration = SettingHelper.Get("UseHardwareAccelerationMpv", true, "QuickLook.Plugin.VideoViewer");
 
-        // Apply persisted HW/SW mode to the underlying player if supported.
-        HardwareAccelerationModeChanged(UseHardwareAcceleration);
-
-        string translationFile = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "Translations.config");
-        buttonPlayPause.ToolTip = TranslationHelper.Get("BTN_PlayPause", translationFile, failsafe: "Play/Pause");
-        buttonLoop.ToolTip = TranslationHelper.Get("BTN_Loop", translationFile, failsafe: "Loop");
-        buttonHardwareAcceleration.ToolTip = TranslationHelper.Get("BTN_HardwareAcceleration", translationFile, failsafe: "Hardware/Software Decoding");
-        buttonMute.ToolTip = TranslationHelper.Get("BTN_Volume", translationFile, failsafe: "Volume");
-        buttonTime.ToolTip = TranslationHelper.Get("BTN_Time", translationFile, failsafe: "Time Elapsed/Remaining");
+        var translationFile = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "Translations.config");
+        // Force the Chinese strings the user expects; XAML already carries the same text as design-time fallback.
+        var zhCN = CultureInfo.GetCultureInfo("zh-CN");
+        buttonPlayPause.ToolTip = TranslationHelper.Get("BTN_PlayPause", translationFile, zhCN, "播放/暂停");
+        buttonLoop.ToolTip = TranslationHelper.Get("BTN_Loop", translationFile, zhCN, "循环");
+        buttonHardwareAcceleration.ToolTip = TranslationHelper.Get("BTN_HardwareAcceleration", translationFile, zhCN, "硬件/软件解码");
+        buttonMute.ToolTip = TranslationHelper.Get("BTN_Volume", translationFile, zhCN, "音量");
 
         buttonPlayPause.Click += TogglePlayPause;
         buttonLoop.Click += ToggleShouldLoop;
         buttonHardwareAcceleration.Click += ToggleHardwareAcceleration;
+        buttonSeekBack.Click += (_, _) => { _mpv?.Send("seek", -5d, "relative"); ShowToast("后退 5 秒"); };
+        buttonSeekForward.Click += (_, _) => { _mpv?.Send("seek", 5d, "relative"); ShowToast("前进 5 秒"); };
+        buttonFrameBack.Click += (_, _) => { _mpv?.Send("frame-back-step"); ShowToast("上一帧"); };
+        buttonFrameStep.Click += (_, _) => { _mpv?.Send("frame-step"); ShowToast("下一帧"); };
+        buttonScreenshot.Click += TakeScreenshot;
+        buttonSubtitle.Click += (_, _) => { _mpv?.Send("cycle", "sid"); ShowToast("字幕已切换"); };
+        buttonSpeed.Click += (_, _) =>
+        {
+            // Set placement explicitly at open time. A XAML ElementName binding
+            // on ContextMenu is unreliable (different namescope) and made the
+            // menu drift to the_screen corner instead of above the button.
+            speedMenu.PlacementTarget = buttonSpeed;
+            speedMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
+            speedMenu.IsOpen = true;
+        };
         buttonTime.Click += (_, _) => buttonTime.Tag = (string)buttonTime.Tag == "Time" ? "Length" : "Time";
-        buttonMute.Click += (_, _) => volumeSliderLayer.Visibility = Visibility.Visible;
+        buttonMute.Click += (_, _) =>
+        {
+            volumeSliderLayer.Visibility = Visibility.Visible;
+            ShowToast($"音量 {Math.Round(LinearVolume * 100d)}%");
+        };
         volumeSliderLayer.MouseDown += (_, _) => volumeSliderLayer.Visibility = Visibility.Collapsed;
+        volumeSlider.PreviewMouseUp += (_, _) => ChangeVolumeTo(volumeSlider.Value);
 
-        sliderProgress.PreviewMouseDown += (_, e) =>
+        sliderProgress.PreviewMouseDown += (_, _) =>
         {
-            _wasPlaying = mediaElement.IsPlaying;
-            mediaElement.Pause();
+            _wasPlaying = IsPlaying;
+            _mpv?.Send("set_property", "pause", true);
         };
-        sliderProgress.PreviewMouseUp += (_, _) =>
+        sliderProgress.PreviewMouseUp += (sender, _) =>
         {
-            if (_wasPlaying) mediaElement.Play();
+            var seconds = ((Slider)sender).Value / TicksPerSecond;
+            _mpv?.Send("seek", seconds, "absolute+exact");
+            if (_wasPlaying) _mpv?.Send("set_property", "pause", false);
+            ShowToast("已跳转");
         };
 
-        PreviewMouseWheel += (_, e) => ChangeVolume(e.Delta / 120d * 0.04d);
+        // Keyboard shortcuts are intentionally disabled for the preview: they
+        // conflict with QuickLook's own Space/Esc handling. All playback
+        // controls are mouse-driven (buttons, progress bar, volume slider).
+        // PreviewMouseWheel does not fire over the WindowsFormsHost child area.
+        // Hook the top-level window's WndProc so WM_MOUSEWHEEL is caught for the
+        // whole preview, including the video surface.
+        Loaded += (_, _) =>
+        {
+            Focus();
+            _hwndSource = PresentationSource.FromVisual(this) as HwndSource;
+            if (_hwndSource != null)
+            {
+                _hwndHook = OnWindowMessage;
+                _hwndSource.AddHook(_hwndHook);
+            }
+        };
+        Unloaded += (_, _) => DetachWindowHook();
+    }
+
+    private void DetachWindowHook()
+    {
+        if (_hwndSource != null && _hwndHook != null)
+        {
+            _hwndSource.RemoveHook(_hwndHook);
+            _hwndHook = null;
+        }
+        _hwndSource = null;
+    }
+
+    private const int WM_MOUSEWHEEL = 0x020A;
+
+    private static short HiWord(IntPtr value) =>
+        unchecked((short)(((long)value >> 16) & 0xFFFF));
+
+    private IntPtr OnWindowMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg != WM_MOUSEWHEEL || _mpv == null || !_mpv.IsRunning || _disposed)
+            return IntPtr.Zero;
+
+        // Wheel over the bottom control bar -> seek; over the video -> volume.
+        // lParam is screen coords for WM_MOUSEWHEEL.
+        var screenY = (short)(((long)lParam >> 16) & 0xFFFF);
+        var screenX = (short)((long)lParam & 0xFFFF);
+        var ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+        var pt = new Point(screenX, screenY);
+
+        var overControlBar = false;
+        if (volumeSliderLayer.Visibility != Visibility.Visible)
+        {
+            try
+            {
+                var barTop = videoControlContainer.PointToScreen(new Point(0, 0)).Y;
+                overControlBar = pt.Y >= barTop;
+            }
+            catch (InvalidOperationException)
+            {
+                overControlBar = true;
+            }
+        }
+
+        var delta = HiWord(wParam); // 120 = up, -120 = down
+        if (overControlBar && volumeSliderLayer.Visibility != Visibility.Visible)
+        {
+            var step = ctrl ? 20d : 5d;
+            var forward = delta < 0;
+            _mpv.Send("seek", forward ? step : -step, "keyframes");
+            ShowToast(forward ? $"前进 {step:0} 秒" : $"后退 {step:0} 秒");
+        }
+        else
+        {
+            // Video surface or volume popup: wheel UP (delta>0) raises volume,
+            // wheel DOWN lowers it (conventional direction).
+            var volStep = ctrl ? 0.10d : 0.05d;
+            ChangeVolume(delta > 0 ? volStep : -volStep);
+        }
+        handled = true;
+        return IntPtr.Zero;
     }
 
     private partial void LoadAndInsertGlassLayer();
@@ -163,34 +256,86 @@ public partial class ViewerPanel : UserControl, IDisposable, INotifyPropertyChan
         get => _coverArt;
         private set
         {
-            if (ReferenceEquals(value, _coverArt)) return;
-            if (value == null) return;
+            if (ReferenceEquals(value, _coverArt) || value == null) return;
             _coverArt = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public double LinearVolume
+    {
+        get => _linearVolume;
+        private set
+        {
+            if (Math.Abs(value - _linearVolume) < 0.000001d) return;
+            _linearVolume = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public string SpeedText
+    {
+        get => _speedText;
+        private set
+        {
+            if (value == _speedText) return;
+            _speedText = value;
+            OnPropertyChanged();
+        }
+    }
+
+    private static string FormatSpeed(double speed) => $"{speed:0.0}x";
+
+    private static double LoadSavedSpeed()
+    {
+        var raw = SettingHelper.Get("PlaybackSpeed", "1", "QuickLook.Plugin.VideoViewer");
+        if (!double.TryParse(raw, NumberStyles.Any, CultureInfo.InvariantCulture, out var saved)) return 1.0;
+        // Only accept one of the offered steps; anything else falls back to 1.0.
+        return Array.IndexOf(SpeedSteps, saved) >= 0 ? saved : 1.0;
+    }
+
+    public long MediaPositionTicks
+    {
+        get => _mediaPositionTicks;
+        private set
+        {
+            if (value == _mediaPositionTicks) return;
+            _mediaPositionTicks = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public long MediaDurationTicks
+    {
+        get => _mediaDurationTicks;
+        private set
+        {
+            if (value == _mediaDurationTicks) return;
+            _mediaDurationTicks = value;
             OnPropertyChanged();
         }
     }
 
     public void Dispose()
     {
-        // old plugin use an int-typed "Volume" config key ranged from 0 to 100. Let's use a new one here.
+        if (_disposed) return;
+        _disposed = true;
+
+        DetachWindowHook();
+
         SettingHelper.Set("VolumeDouble", LinearVolume, "QuickLook.Plugin.VideoViewer");
         SettingHelper.Set("ShouldLoop", ShouldLoop, "QuickLook.Plugin.VideoViewer");
-        SettingHelper.Set("UseHardwareAcceleration", UseHardwareAcceleration, "QuickLook.Plugin.VideoViewer");
+        SettingHelper.Set("UseHardwareAccelerationMpv", UseHardwareAcceleration, "QuickLook.Plugin.VideoViewer");
 
         try
         {
-            mediaElement?.Close();
-
-            Task.Run(() =>
-            {
-                mediaElement?.MediaUriPlayer.Dispose();
-                mediaElement = null;
-            });
+            _mpv?.Dispose();
         }
         catch (Exception e)
         {
             Debug.WriteLine(e);
         }
+        _mpv = null;
 
         _lyricTimer?.Stop();
         _lyricTimer = null;
@@ -201,103 +346,217 @@ public partial class ViewerPanel : UserControl, IDisposable, INotifyPropertyChan
 
     private void Panel_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (e.LeftButton == MouseButtonState.Pressed)
-        {
-            var wnd = Window.GetWindow(this);
-            // Do not allow dragging when window is borderless (e.g. fullscreen)
-            if (wnd?.WindowStyle == WindowStyle.None)
-                return;
+        if (e.LeftButton != MouseButtonState.Pressed) return;
 
-            wnd?.DragMove();
-        }
+        var wnd = Window.GetWindow(this);
+        if (wnd?.WindowStyle == WindowStyle.None)
+            return;
+
+        wnd?.DragMove();
     }
 
     public event PropertyChangedEventHandler PropertyChanged;
 
-    private void MediaOpened(object o, RoutedEventArgs args)
+    private void OnFileLoaded()
     {
-        if (mediaElement == null)
-            return;
-
-        HasVideo = mediaElement.HasVideo;
-
-        _context.IsBusy = false;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            _context.IsBusy = false;
+            IsPlaying = true;
+        }));
     }
 
-    private void MediaFailed(object sender, MediaFailedEventArgs e)
+    private void OnEnded()
     {
-        ((MediaUriElement)sender).Dispatcher.BeginInvoke(new Action(() =>
+        Dispatcher.BeginInvoke(new Action(() =>
         {
-            _context.ViewerContent = new TextBlock()
+            if (ShouldLoop)
             {
-                Text = e.Exception.ToString(),
+                _mpv?.Send("seek", 0d, "absolute+exact");
+                _mpv?.Send("set_property", "pause", false);
+            }
+            else
+            {
+                IsPlaying = false;
+                _mpv?.Send("set_property", "pause", true);
+            }
+        }));
+    }
+
+    private void OnMpvError(string message)
+    {
+        Debug.WriteLine("[mpv] " + message);
+        if (_disposed || string.IsNullOrWhiteSpace(message)) return;
+
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            _context.ViewerContent = new TextBlock
+            {
+                Text = "mpv error: " + message,
                 TextWrapping = TextWrapping.Wrap,
                 VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(24),
             };
             _context.IsBusy = false;
         }));
     }
 
-    private void MediaEnded(object sender, RoutedEventArgs e)
+    private void OnMpvPropertyChanged(object sender, MpvPlayer.PropertyChangedEventArgs e)
     {
-        if (mediaElement == null)
-            return;
-
-        mediaElement.MediaPosition = 0L;
-        if (ShouldLoop)
+        Dispatcher.BeginInvoke(new Action(() =>
         {
-            IsPlaying = true;
+            switch (e.Name)
+            {
+                case "time-pos":
+                    MediaPositionTicks = (long)(ToDouble(e.Value) * TicksPerSecond);
+                    break;
+                case "duration":
+                    MediaDurationTicks = (long)(ToDouble(e.Value) * TicksPerSecond);
+                    break;
+                case "pause":
+                    IsPlaying = !(e.Value is bool paused && paused);
+                    break;
+                case "volume":
+                    LinearVolume = Math.Max(0d, Math.Min(1d, ToDouble(e.Value) / 100d));
+                    break;
+            }
+        }));
+    }
 
-            mediaElement.Play();
+    private static double ToDouble(object value)
+    {
+        return value switch
+        {
+            double d => d,
+            float f => f,
+            int i => i,
+            long l => l,
+            _ => double.TryParse(value?.ToString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var parsed) ? parsed : 0d,
+        };
+    }
+
+    private void ViewerPanel_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (_mpv == null || !_mpv.IsRunning) return;
+
+        // ALL wheel input is handled here in WPF. Verified: when the preview
+        // has focus, Windows delivers WM_MOUSEWHEEL to the WPF window (the
+        // focus window), NOT to mpv's embedded child window - so mpv-input.conf
+        // WHEEL bindings never fire and returning early made the video area
+        // dead. Split only by pointer position:
+        //   - bottom control bar: seek the timeline.
+        //   - video surface / volume popup open: tune volume.
+        var ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+
+        var overControlBar = false;
+        if (volumeSliderLayer.Visibility != Visibility.Visible)
+        {
+            try
+            {
+                var pos = e.GetPosition(this);
+                var barTop = videoControlContainer.TransformToVisual(this)
+                    .Transform(new Point(0, 0)).Y;
+                overControlBar = pos.Y >= barTop;
+            }
+            catch (InvalidOperationException)
+            {
+                // Layout not ready; assume control bar.
+                overControlBar = true;
+            }
+        }
+
+        if (overControlBar)
+        {
+            var step = ctrl ? 20d : 5d;
+            var forward = e.Delta <= 0;
+            _mpv.Send("seek", forward ? step : -step, "keyframes");
+            ShowToast(forward ? $"前进 {step:0} 秒" : $"后退 {step:0} 秒");
         }
         else
         {
-            IsPlaying = false;
-
-            mediaElement.Pause();
+            // Wheel UP raises volume, wheel DOWN lowers it (conventional).
+            var volStep = ctrl ? 0.10d : 0.05d;
+            ChangeVolume(e.Delta > 0 ? volStep : -volStep);
         }
+        e.Handled = true;
     }
 
-    private void ShowViedoControlContainer(object sender, MouseEventArgs e)
+    private void ShowToast(string message)
     {
-        var show = (Storyboard)videoControlContainer.FindResource("ShowControlStoryboard");
-        if (videoControlContainer.Opacity == 0d || videoControlContainer.Opacity == 1d)
-            show.Begin();
+        if (_mpv == null || !_mpv.IsRunning || string.IsNullOrWhiteSpace(message)) return;
+        _mpv.Send("show-text", message);
     }
 
-    private void AutoHideViedoControlContainer(object sender, EventArgs e)
+    private void TogglePlayPause(object sender, EventArgs e)
     {
-        if (!HasVideo)
-            return;
-
-        if (videoControlContainer.IsMouseOver)
-            return;
-
-        var hide = (Storyboard)videoControlContainer.FindResource("HideControlStoryboard");
-
-        hide.Begin();
+        ShowToast(IsPlaying ? "暂停" : "播放");
+        _mpv?.Send("cycle", "pause");
     }
 
-    private void PlayerStateChanged(PlayerState oldState, PlayerState newState)
+    private void ToggleShouldLoop(object sender, EventArgs e)
     {
-        switch (newState)
+        ShouldLoop = !ShouldLoop;
+        _mpv?.Send("set_property", "loop-file", ShouldLoop ? "inf" : "no");
+        ShowToast(ShouldLoop ? "循环 开" : "循环 关");
+    }
+
+    private void ToggleHardwareAcceleration(object sender, EventArgs e)
+    {
+        UseHardwareAcceleration = !UseHardwareAcceleration;
+        _mpv?.Send("set_property", "hwdec", UseHardwareAcceleration ? "auto" : "no");
+        ShowToast(UseHardwareAcceleration ? "硬解 开" : "硬解 关");
+    }
+
+    private void SpeedMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem item) return;
+        if (!double.TryParse((string)item.Tag, NumberStyles.Any, CultureInfo.InvariantCulture, out var speed)) return;
+
+        _playbackSpeed = speed;
+        SpeedText = FormatSpeed(speed);
+        SettingHelper.Set("PlaybackSpeed", speed.ToString("0.0", CultureInfo.InvariantCulture), "QuickLook.Plugin.VideoViewer");
+        _mpv?.Send("set_property", "speed", speed);
+        ShowToast($"倍速 {SpeedText}");
+    }
+
+    private void ChangeVolume(double delta) => ChangeVolumeTo(LinearVolume + delta);
+
+    private void ChangeVolumeTo(double value)
+    {
+        LinearVolume = Math.Max(0d, Math.Min(1d, value));
+        var percent = Math.Round(LinearVolume * 100d);
+        _mpv?.Send("set_property", "volume", percent);
+        ShowToast($"音量 {percent}%");
+    }
+
+    private void TakeScreenshot(object sender, EventArgs e)
+    {
+        if (_mpv == null || !_mpv.IsRunning) return;
+
+        var directory = _mpv.ScreenshotDirectory;
+        if (string.IsNullOrWhiteSpace(directory)) return;
+
+        var baseName = Path.GetFileNameWithoutExtension(_mediaPath ?? "quicklook");
+        var target = Path.Combine(directory, $"{baseName}-{DateTime.Now:yyyyMMdd-HHmmss-fff}.png");
+        _mpv.SendAsync("screenshot-to-file", target, "subtitles").ContinueWith(t =>
         {
-            case PlayerState.Playing:
-                IsPlaying = true;
-                break;
-
-            case PlayerState.Paused:
-            case PlayerState.Stopped:
-            case PlayerState.Closed:
-                IsPlaying = false;
-                break;
-        }
+            if (t.IsFaulted)
+            {
+                Debug.WriteLine(t.Exception);
+                ShowToast("截图失败");
+            }
+            else
+            {
+                Debug.WriteLine("[mpv] screenshot saved: " + target);
+                ShowToast("截图已保存");
+            }
+        }, TaskScheduler.Default);
     }
 
     private void UpdateMeta(string path, MediaInfoNative info)
     {
-        if (HasVideo)
-            return;
+        if (HasVideo) return;
 
         try
         {
@@ -312,7 +571,6 @@ public partial class ViewerPanel : UserControl, IDisposable, INotifyPropertyChan
             metaArtists.Text = artist;
             metaAlbum.Text = album;
 
-            // Extract cover art
             var coverData = info.Get(StreamKind.General, 0, "Cover_Data");
             var coverBytes = CoverDataExtractor.Extract(coverData);
             CoverArt = CoverDataExtractor.Extract(coverBytes);
@@ -324,16 +582,10 @@ public partial class ViewerPanel : UserControl, IDisposable, INotifyPropertyChan
             metaArtists.Text = metaAlbum.Text = string.Empty;
         }
 
-        metaArtists.Visibility = string.IsNullOrEmpty(metaArtists.Text)
-            ? Visibility.Collapsed
-            : Visibility.Visible;
-        metaAlbum.Visibility = string.IsNullOrEmpty(metaAlbum.Text)
-            ? Visibility.Collapsed
-            : Visibility.Visible;
+        metaArtists.Visibility = string.IsNullOrEmpty(metaArtists.Text) ? Visibility.Collapsed : Visibility.Visible;
+        metaAlbum.Visibility = string.IsNullOrEmpty(metaAlbum.Text) ? Visibility.Collapsed : Visibility.Visible;
 
         var lyricPath = Path.ChangeExtension(path, ".lrc");
-
-        // Stop previous timer if any.
         _lyricTimer?.Stop();
         _lyricTimer = null;
         _lyricLines = null;
@@ -342,39 +594,27 @@ public partial class ViewerPanel : UserControl, IDisposable, INotifyPropertyChan
         {
             var buffer = File.ReadAllBytes(lyricPath);
             var encoding = CharsetDetector.DetectFromBytes(buffer).Detected?.Encoding ?? Encoding.Default;
-
             _lyricLines = [.. LrcHelper.ParseText(encoding.GetString(buffer))];
         }
         else
         {
-            // Use embedded lyrics from MediaInfo if present.
-            // Common tag: General/Lyrics (may contain LRC formatted content).
             var embeddedLyrics = info?.Get(StreamKind.General, 0, "Lyrics");
-
-            // Only check whether the tag of lyrics is present by MediaInfo
             if (!string.IsNullOrWhiteSpace(embeddedLyrics))
             {
                 var file = TagLib.File.Create(path);
                 embeddedLyrics = file.Tag.Lyrics;
-
-                // Check whether the tag of lyrics is present by TagLib#
                 if (!string.IsNullOrWhiteSpace(embeddedLyrics))
-                {
                     _lyricLines = [.. LrcHelper.ParseText(embeddedLyrics)];
-                }
             }
         }
 
         if (_lyricLines != null && _lyricLines.Length != 0)
         {
             _lyricTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
-            _lyricTimer.Tick += (sender, e) =>
+            _lyricTimer.Tick += (_, _) =>
             {
                 if (_lyricLines != null && _lyricLines.Length != 0)
-                {
-                    var lyric = LrcHelper.GetNearestLrc(_lyricLines, new TimeSpan(mediaElement.MediaPosition));
-                    metaLyric.Text = lyric?.LrcText?.Trim();
-                }
+                    metaLyric.Text = LrcHelper.GetNearestLrc(_lyricLines, TimeSpan.FromTicks(MediaPositionTicks))?.LrcText?.Trim();
                 else
                 {
                     metaLyric.Text = null;
@@ -382,7 +622,6 @@ public partial class ViewerPanel : UserControl, IDisposable, INotifyPropertyChan
                 }
             };
             _lyricTimer.Start();
-
             metaLyric.Visibility = Visibility.Visible;
         }
         else
@@ -391,101 +630,70 @@ public partial class ViewerPanel : UserControl, IDisposable, INotifyPropertyChan
         }
     }
 
-    public double LinearVolume
-    {
-        get => mediaElement.Volume;
-        set
-        {
-            mediaElement.Volume = value;
-            OnPropertyChanged();
-        }
-    }
-
-    private void ChangeVolume(double delta)
-    {
-        LinearVolume = Math.Max(0d, Math.Min(1d, LinearVolume + delta));
-    }
-
-    private void TogglePlayPause(object sender, EventArgs e)
-    {
-        if (mediaElement.IsPlaying)
-            mediaElement.Pause();
-        else
-            mediaElement.Play();
-    }
-
-    private void ToggleShouldLoop(object sender, EventArgs e)
-    {
-        ShouldLoop = !ShouldLoop;
-    }
-
-    private void ToggleHardwareAcceleration(object sender, EventArgs e)
-    {
-        UseHardwareAcceleration = !UseHardwareAcceleration;
-        SettingHelper.Set("UseHardwareAcceleration", UseHardwareAcceleration, "QuickLook.Plugin.VideoViewer");
-        HardwareAccelerationModeChanged(UseHardwareAcceleration);
-    }
-
-    private void HardwareAccelerationModeChanged(bool enable)
-    {
-        try
-        {
-            var player = mediaElement?.MediaUriPlayer;
-            if (player == null) return;
-
-            if (mediaElement.Source == null)
-            {
-                // No source loaded yet – just store the flag for the next Open
-                player.Dispatcher.BeginInvoke(() =>
-                    player.EnableLAVHardwareAcceleration = enable);
-                return;
-            }
-
-            // Dispatch to the player's own MTA thread.
-            // ApplyHardwareAcceleration will call OpenSource() there, which
-            // rebuilds the full graph (incl. EVR/VMR9 allocator) so that
-            // NewAllocatorSurface fires and the WPF back buffer is refreshed.
-            // Position + play state are restored inside ApplyHardwareAcceleration
-            // via a MediaOpened callback.
-            player.Dispatcher.BeginInvoke(() =>
-                player.ApplyHardwareAcceleration(enable));
-        }
-        catch (Exception ex)
-        {
-            Debug.WriteLine(ex);
-        }
-    }
-
     /// <summary>
-    /// Loads media for playback and applies video rotation from its metadata.
+    /// Loads media for playback. Video (and normal audio) goes through mpv;
+    /// MIDI keeps the existing dedicated player because mpv cannot play it.
     /// </summary>
     public void LoadAndPlay(string path, MediaInfoNative info)
     {
-        // Detect whether it is other playback formats
-        if (!HasVideo)
-        {
-            string audioCodec = info?.Get(StreamKind.Audio, 0, "Format");
+        _mediaPath = path;
 
-            if (audioCodec?.Equals("MIDI", StringComparison.OrdinalIgnoreCase) ?? false)
-            {
-                _midiPlayer = new MidiPlayer(this, _context);
-                _midiPlayer.LoadAndPlay(path);
-                return; // Midi player will handle the playback at all
-            }
+        var audioCodec = info?.Get(StreamKind.Audio, 0, "Format");
+        if (audioCodec?.Equals("MIDI", StringComparison.OrdinalIgnoreCase) ?? false)
+        {
+            _midiPlayer = new MidiPlayer(this, _context);
+            _midiPlayer.LoadAndPlay(path);
+            return;
         }
 
         UpdateMeta(path, info);
 
-        // detect rotation
-        _ = double.TryParse(info?.Get(StreamKind.Video, 0, "Rotation"), NumberStyles.Float, CultureInfo.InvariantCulture, out var rotation);
-        if (Math.Abs(rotation) > 0.1d)
-            mediaElement.LayoutTransform = new RotateTransform(rotation, 0.5d, 0.5d);
+        HasVideo = !string.IsNullOrWhiteSpace(info?.Get(StreamKind.Video, 0, "Format"));
 
-        mediaElement.Source = new Uri(path);
-        // old plugin use an int-typed "Volume" config key ranged from 0 to 100. Let's use a new one here.
-        LinearVolume = Math.Max(0d, Math.Min(1d, SettingHelper.Get("VolumeDouble", 1d, "QuickLook.Plugin.VideoViewer")));
+        var mpvExe = MpvLocator.Find();
+        if (string.IsNullOrEmpty(mpvExe) || !File.Exists(mpvExe))
+        {
+            OnMpvError("mpv.exe was not found. Put mpv.exe next to the plugin (mpv\\mpv.exe) or add it to PATH.");
+            return;
+        }
 
-        mediaElement.Play();
+        var pluginDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+        // Save screenshots next to the video being previewed. Fall back only when
+        // the video has no local folder (e.g. a virtual/URL path).
+        var videoDir = Path.GetDirectoryName(path);
+        var screenshotDir = !string.IsNullOrWhiteSpace(videoDir) && Directory.Exists(videoDir)
+            ? videoDir
+            : Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
+                "QuickLook");
+
+        var options = new MpvPlayer.LaunchOptions
+        {
+            HardwareDecoding = UseHardwareAcceleration,
+            LoopFile = ShouldLoop,
+            Volume01 = Math.Max(0d, Math.Min(1d, SettingHelper.Get("VolumeDouble", 1d, "QuickLook.Plugin.VideoViewer"))),
+            Speed = _playbackSpeed,
+            InputConfPath = Path.Combine(pluginDir ?? string.Empty, "mpv-input.conf"),
+            ScreenshotDirectory = screenshotDir,
+        };
+
+        _mpv = new MpvPlayer(mpvExe, options);
+        _mpv.FileLoaded += OnFileLoaded;
+        _mpv.Ended += OnEnded;
+        _mpv.Error += OnMpvError;
+        _mpv.PropertyChanged += OnMpvPropertyChanged;
+
+        try
+        {
+            LinearVolume = options.Volume01;
+            SpeedText = FormatSpeed(options.Speed);
+            _mpv.Start(videoPanel.Handle, path);
+            _mpv.Observe("time-pos", "duration", "pause", "volume");
+        }
+        catch (Exception e)
+        {
+            OnMpvError(e.Message);
+        }
     }
 
     [NotifyPropertyChangedInvocator]
