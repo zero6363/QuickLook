@@ -2,6 +2,11 @@
 
 > QuickLook Changelog starting from version `4.0.0`.
 
+## 4.7.1
+
+- Fix progress-bar click seeking: window dragging no longer swallows the click, and an expanded transparent hit area makes the whole progress row clickable.
+- Compact the two-row video control bar from 72px to 58px while keeping playback, seeking, subtitle, speed, screenshot and volume controls grouped clearly.
+
 ## 4.7.0
 
 - Replace the video preview backend with a bundled mpv renderer (`gpu-next` + D3D11VA) to remove trailing and stuttering on 4:2:0 10-bit 50fps clips.
