@@ -98,11 +98,11 @@ public sealed class Plugin : IViewer
             double.TryParse(_mediaInfo.Get(StreamKind.Video, 0, "Rotation"), NumberStyles.Float, CultureInfo.InvariantCulture, out var rotation);
 
             // mpv backend reserves 32px for the always-visible titlebar and
-            // adds a 72px two-row control bar below the video.
+            // adds a compact 58px two-row control bar below the video.
             var windowSize = new Size
             {
                 Width = Math.Max(100, width == 0 ? 1366 : width),
-                Height = Math.Max(204, (height == 0 ? 768 : height) + 104)
+                Height = Math.Max(190, (height == 0 ? 768 : height) + 90)
             };
 
             if (rotation % 180 != 0)

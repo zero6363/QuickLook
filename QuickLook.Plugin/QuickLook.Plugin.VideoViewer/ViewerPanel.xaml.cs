@@ -122,15 +122,17 @@ public partial class ViewerPanel : UserControl, IDisposable, INotifyPropertyChan
             _seekDownPoint = e.GetPosition(slider);
             _pendingSeekTicks = GetSliderValueAt(slider, _seekDownPoint);
             _mpv?.Send("set_property", "pause", true);
+            // Seek on press so a click works even if the mouse-up is consumed.
+            _mpv?.Send("seek", _pendingSeekTicks.Value / TicksPerSecond, "absolute+exact");
         };
         sliderProgress.PreviewMouseUp += (sender, e) =>
         {
             var slider = (Slider)sender;
             var moved = Math.Abs(e.GetPosition(slider).X - _seekDownPoint.X) > 3d;
-            var targetTicks = moved ? slider.Value : _pendingSeekTicks ?? slider.Value;
-            _pendingSeekTicks = null;
+            if (moved)
+                _mpv?.Send("seek", slider.Value / TicksPerSecond, "absolute+exact");
 
-            _mpv?.Send("seek", targetTicks / TicksPerSecond, "absolute+exact");
+            _pendingSeekTicks = null;
             if (_wasPlaying) _mpv?.Send("set_property", "pause", false);
             ShowToast("已跳转");
         };
@@ -369,6 +371,11 @@ public partial class ViewerPanel : UserControl, IDisposable, INotifyPropertyChan
     private void Panel_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (e.LeftButton != MouseButtonState.Pressed) return;
+
+        // The control bar handles its own clicks. Starting a window drag here
+        // would swallow the mouse-up and prevent progress-bar click seeking.
+        if (videoControlContainer.IsMouseOver || volumeSliderLayer.IsMouseOver)
+            return;
 
         var wnd = Window.GetWindow(this);
         if (wnd?.WindowStyle == WindowStyle.None)

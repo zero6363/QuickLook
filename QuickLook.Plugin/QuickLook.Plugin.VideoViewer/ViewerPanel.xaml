@@ -24,7 +24,7 @@
     <Grid MouseLeftButtonDown="Panel_MouseLeftButtonDown">
         <Grid.RowDefinitions>
             <RowDefinition Height="*" />
-            <RowDefinition Height="72" />
+            <RowDefinition Height="58" />
         </Grid.RowDefinitions>
 
         <!-- mpv renders into this Win32 child window via its wid option. -->
@@ -156,9 +156,9 @@
                     </DoubleAnimationUsingKeyFrames>
                 </Storyboard>
             </Grid.Resources>
-            <Grid Margin="12,8,12,10">
+            <Grid Margin="12,4,12,4">
                 <Grid.RowDefinitions>
-                    <RowDefinition Height="24" />
+                    <RowDefinition Height="18" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
@@ -204,7 +204,7 @@
 
                 <Border Grid.Row="1"
                         Height="1"
-                        Margin="0,6"
+                        Margin="0,3"
                         Background="{DynamicResource CaptionButtonHoverBackground}" />
 
                 <Grid Grid.Row="2">
@@ -305,7 +305,7 @@
               Visibility="Collapsed">
             <Grid Width="130"
                   Height="32"
-                  Margin="0,0,0,72"
+                  Margin="0,0,0,58"
                   HorizontalAlignment="Right"
                   VerticalAlignment="Bottom"
                   Background="{DynamicResource CaptionButtonHoverBackground}">
