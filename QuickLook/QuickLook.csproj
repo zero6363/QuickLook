@@ -20,6 +20,13 @@
         <WarningLevel>4</WarningLevel>
         <PlatformTarget>AnyCPU</PlatformTarget>
         <Platforms>AnyCPU;x64;ARM64</Platforms>
+        <!-- Root of the Windows SDK. Override with /p:WindowsKitsRoot=... when the SDK
+             is not installed in the default location (e.g. a portable copy). -->
+        <WindowsKitsRoot Condition="'$(WindowsKitsRoot)' == ''">$(SystemRoot)\..\Program Files (x86)\Windows Kits\10</WindowsKitsRoot>
+        <!-- Required when building with the .NET SDK (dotnet build): non-string resources in
+             Properties\Resources.resx are written as preserialized resources instead of being
+             converted by the desktop MSBuild GenerateResource task. -->
+        <GenerateResourceUsePreserializedResources>true</GenerateResourceUsePreserializedResources>
     </PropertyGroup>
 
     <PropertyGroup Condition="'$(Configuration)|$(Platform)' == 'Debug|x86'">
@@ -98,13 +105,13 @@
         <!-- If your Windows SDK path is inconsistent with the following `HintPath`, please use a soft link, such as following command. -->
         <!-- Requires admin permissions: mklink /D "C:\Program Files (x86)\Windows Kits\10\" "C:\Windows Kits\10\" -->
         <Reference Include="windows">
-            <HintPath>$(SystemRoot)\..\Program Files (x86)\Windows Kits\10\UnionMetadata\10.0.26100.0\Facade\windows.winmd</HintPath>
+            <HintPath>$(WindowsKitsRoot)\UnionMetadata\10.0.26100.0\Facade\windows.winmd</HintPath>
         </Reference>
         <Reference Include="Windows.Foundation.FoundationContract">
-            <HintPath>$(SystemRoot)\..\Program Files (x86)\Windows Kits\10\References\10.0.26100.0\Windows.Foundation.FoundationContract\4.0.0.0\Windows.Foundation.FoundationContract.winmd</HintPath>
+            <HintPath>$(WindowsKitsRoot)\References\10.0.26100.0\Windows.Foundation.FoundationContract\4.0.0.0\Windows.Foundation.FoundationContract.winmd</HintPath>
         </Reference>
         <Reference Include="Windows.Foundation.UniversalApiContract">
-            <HintPath>$(SystemRoot)\..\Program Files (x86)\Windows Kits\10\References\10.0.26100.0\Windows.Foundation.UniversalApiContract\19.0.0.0\Windows.Foundation.UniversalApiContract.winmd</HintPath>
+            <HintPath>$(WindowsKitsRoot)\References\10.0.26100.0\Windows.Foundation.UniversalApiContract\19.0.0.0\Windows.Foundation.UniversalApiContract.winmd</HintPath>
         </Reference>
     </ItemGroup>
 
@@ -120,13 +127,13 @@
             <PrivateAssets>all</PrivateAssets>
         </PackageReference>
         <PackageReference Include="MicaSetup.Tools" Version="2.6.1" />
-        <PackageReference Include="Microsoft.Xaml.Behaviors.Wpf" Version="1.1.142">
+        <PackageReference Include="Microsoft.Xaml.Behaviors.Wpf" Version="1.1.161">
             <PrivateAssets>all</PrivateAssets>
         </PackageReference>
-        <PackageReference Include="WPF-UI.Violeta" Version="4.3.0.3">
+        <PackageReference Include="WPF-UI.Violeta" Version="4.3.0.16">
             <PrivateAssets>all</PrivateAssets>
         </PackageReference>
-        <PackageReference Include="Lib.Harmony" Version="2.4.2">
+        <PackageReference Include="Lib.Harmony" Version="2.4.3">
             <PrivateAssets>all</PrivateAssets>
         </PackageReference>
         <PackageReference Include="UnblockZoneIdentifier" Version="1.0.1">
@@ -139,6 +146,9 @@
             <PrivateAssets>all</PrivateAssets>
         </PackageReference>
         <PackageReference Include="System.Runtime.CompilerServices.Unsafe" Version="6.1.2">
+            <PrivateAssets>all</PrivateAssets>
+        </PackageReference>
+        <PackageReference Include="System.Resources.Extensions" Version="10.0.12">
             <PrivateAssets>all</PrivateAssets>
         </PackageReference>
     </ItemGroup>

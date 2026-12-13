@@ -2,6 +2,14 @@
 
 > QuickLook Changelog starting from version `4.0.0`.
 
+## 4.7.0
+
+- Replace the video preview backend with a bundled mpv renderer (`gpu-next` + D3D11VA) to remove trailing and stuttering on 4:2:0 10-bit 50fps clips.
+- Add automatic subtitle loading, frame stepping, fast seek, and frame screenshots saved next to the source video.
+- Add a fully localized Chinese video control bar with toast feedback, volume/mouse-wheel handling, and persistent playback speeds (`0.5/1/1.5/2/2.5/3/4`).
+- Restore the QuickLook titlebar and pin controls over the video preview.
+- Improve local build compatibility with portable Windows SDK paths and newer MSBuild resource handling.
+
 ## 4.6.0
 
 - Add dark theme to font previews instead of force-dark [#2055](https://github.com/QL-Win/QuickLook/issues/2055)
