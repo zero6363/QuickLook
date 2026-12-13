@@ -9,17 +9,70 @@
            BasedOn="{StaticResource CaptionButtonStyle}"
            TargetType="Button">
         <Setter Property="Width" Value="32" />
+        <Setter Property="Height" Value="32" />
+        <Setter Property="Margin" Value="2,0" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type Button}">
+                    <Border Padding="{TemplateBinding Padding}"
+                            Background="{TemplateBinding Background}"
+                            CornerRadius="8"
+                            SnapsToDevicePixels="True">
+                        <ContentPresenter HorizontalAlignment="Center"
+                                          VerticalAlignment="Center"
+                                          TextBlock.FontFamily="{StaticResource SegoeFluent}" />
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="TimeTextStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="Consolas" />
+        <Setter Property="FontSize" Value="11" />
+        <Setter Property="Foreground" Value="{DynamicResource WindowTextForegroundAlternative}" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+
+    <Style x:Key="TimeButtonStyle"
+           BasedOn="{StaticResource CaptionButtonBaseStyle}"
+           TargetType="Button">
+        <Setter Property="MinWidth" Value="44" />
+        <Setter Property="Height" Value="22" />
+        <Setter Property="Padding" Value="4,0" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type Button}">
+                    <Border Padding="{TemplateBinding Padding}"
+                            Background="{TemplateBinding Background}"
+                            CornerRadius="5"
+                            SnapsToDevicePixels="True">
+                        <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Background" Value="{DynamicResource CaptionButtonHoverBackground}" />
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+                <Setter Property="Background" Value="{DynamicResource CaptionButtonPressBackground}" />
+            </Trigger>
+        </Style.Triggers>
     </Style>
 
     <Style x:Key="HardwareAccelerationButtonStyle"
            BasedOn="{StaticResource CaptionButtonBaseStyle}"
            TargetType="Button">
         <Setter Property="Width" Value="42" />
-        <Setter Property="Height" Value="22" />
+        <Setter Property="Height" Value="26" />
         <Setter Property="Margin" Value="2,0,0,0" />
-        <Setter Property="Padding" Value="4,0" />
-        <Setter Property="Background" Value="{DynamicResource CardBackground}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
+        <Setter Property="Padding" Value="6,0" />
+        <Setter Property="Background" Value="{DynamicResource CaptionButtonHoverBackground}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource CaptionButtonHoverBackground}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="FontSize" Value="11" />
         <Setter Property="FontWeight" Value="SemiBold" />
@@ -32,6 +85,7 @@
                     <Border Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="8"
                             SnapsToDevicePixels="True">
                         <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                           VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
@@ -41,12 +95,12 @@
         </Setter>
         <Style.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
-                <Setter Property="Background" Value="{DynamicResource CardBackground}" />
-                <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
+                <Setter Property="Background" Value="{DynamicResource CaptionButtonPressBackground}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource CaptionButtonPressBackground}" />
             </Trigger>
             <Trigger Property="IsPressed" Value="True">
-                <Setter Property="Background" Value="{DynamicResource CardBackground}" />
-                <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
+                <Setter Property="Background" Value="{DynamicResource CaptionButtonHoverBackground}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource CaptionButtonHoverBackground}" />
             </Trigger>
         </Style.Triggers>
     </Style>

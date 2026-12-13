@@ -104,7 +104,7 @@ public partial class ViewerPanel : UserControl, IDisposable, INotifyPropertyChan
             speedMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
             speedMenu.IsOpen = true;
         };
-        buttonTime.Click += (_, _) => buttonTime.Tag = (string)buttonTime.Tag == "Time" ? "Length" : "Time";
+        buttonTime.Click += (_, _) => buttonTime.Tag = (string)buttonTime.Tag == "Time" ? "Remaining" : "Time";
         buttonMute.Click += (_, _) =>
         {
             volumeSliderLayer.Visibility = Visibility.Visible;
@@ -302,6 +302,7 @@ public partial class ViewerPanel : UserControl, IDisposable, INotifyPropertyChan
             if (value == _mediaPositionTicks) return;
             _mediaPositionTicks = value;
             OnPropertyChanged();
+            OnPropertyChanged(nameof(MediaRemainingTicks));
         }
     }
 
@@ -313,8 +314,11 @@ public partial class ViewerPanel : UserControl, IDisposable, INotifyPropertyChan
             if (value == _mediaDurationTicks) return;
             _mediaDurationTicks = value;
             OnPropertyChanged();
+            OnPropertyChanged(nameof(MediaRemainingTicks));
         }
     }
+
+    public long MediaRemainingTicks => Math.Max(0, _mediaDurationTicks - _mediaPositionTicks);
 
     public void Dispose()
     {
