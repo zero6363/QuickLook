@@ -49,6 +49,8 @@ public partial class ViewerPanel : UserControl, IDisposable, INotifyPropertyChan
     private bool _hasVideo;
     private bool _isPlaying;
     private bool _wasPlaying;
+    private double? _pendingSeekTicks;
+    private Point _seekDownPoint;
     private bool _shouldLoop;
     private bool _useHardwareAcceleration;
     private double _linearVolume = 1d;
@@ -113,15 +115,22 @@ public partial class ViewerPanel : UserControl, IDisposable, INotifyPropertyChan
         volumeSliderLayer.MouseDown += (_, _) => volumeSliderLayer.Visibility = Visibility.Collapsed;
         volumeSlider.PreviewMouseUp += (_, _) => ChangeVolumeTo(volumeSlider.Value);
 
-        sliderProgress.PreviewMouseDown += (_, _) =>
+        sliderProgress.PreviewMouseDown += (sender, e) =>
         {
+            var slider = (Slider)sender;
             _wasPlaying = IsPlaying;
+            _seekDownPoint = e.GetPosition(slider);
+            _pendingSeekTicks = GetSliderValueAt(slider, _seekDownPoint);
             _mpv?.Send("set_property", "pause", true);
         };
-        sliderProgress.PreviewMouseUp += (sender, _) =>
+        sliderProgress.PreviewMouseUp += (sender, e) =>
         {
-            var seconds = ((Slider)sender).Value / TicksPerSecond;
-            _mpv?.Send("seek", seconds, "absolute+exact");
+            var slider = (Slider)sender;
+            var moved = Math.Abs(e.GetPosition(slider).X - _seekDownPoint.X) > 3d;
+            var targetTicks = moved ? slider.Value : _pendingSeekTicks ?? slider.Value;
+            _pendingSeekTicks = null;
+
+            _mpv?.Send("seek", targetTicks / TicksPerSecond, "absolute+exact");
             if (_wasPlaying) _mpv?.Send("set_property", "pause", false);
             ShowToast("已跳转");
         };
@@ -153,6 +162,15 @@ public partial class ViewerPanel : UserControl, IDisposable, INotifyPropertyChan
             _hwndHook = null;
         }
         _hwndSource = null;
+    }
+
+    private static double GetSliderValueAt(Slider slider, Point position)
+    {
+        if (slider.Maximum <= slider.Minimum || slider.ActualWidth <= 0d)
+            return slider.Value;
+
+        var ratio = Math.Max(0d, Math.Min(1d, position.X / slider.ActualWidth));
+        return slider.Minimum + ratio * (slider.Maximum - slider.Minimum);
     }
 
     private const int WM_MOUSEWHEEL = 0x020A;
