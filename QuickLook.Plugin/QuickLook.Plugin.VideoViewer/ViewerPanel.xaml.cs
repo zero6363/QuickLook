@@ -115,22 +115,20 @@ public partial class ViewerPanel : UserControl, IDisposable, INotifyPropertyChan
         volumeSliderLayer.MouseDown += (_, _) => volumeSliderLayer.Visibility = Visibility.Collapsed;
         volumeSlider.PreviewMouseUp += (_, _) => ChangeVolumeTo(volumeSlider.Value);
 
-        sliderProgress.PreviewMouseDown += (sender, e) =>
+        progressTrackArea.PreviewMouseDown += (_, e) =>
         {
-            var slider = (Slider)sender;
             _wasPlaying = IsPlaying;
-            _seekDownPoint = e.GetPosition(slider);
-            _pendingSeekTicks = GetSliderValueAt(slider, _seekDownPoint);
+            _seekDownPoint = e.GetPosition(sliderProgress);
+            _pendingSeekTicks = GetSliderValueAt(sliderProgress, _seekDownPoint);
             _mpv?.Send("set_property", "pause", true);
             // Seek on press so a click works even if the mouse-up is consumed.
             _mpv?.Send("seek", _pendingSeekTicks.Value / TicksPerSecond, "absolute+exact");
         };
-        sliderProgress.PreviewMouseUp += (sender, e) =>
+        progressTrackArea.PreviewMouseUp += (_, e) =>
         {
-            var slider = (Slider)sender;
-            var moved = Math.Abs(e.GetPosition(slider).X - _seekDownPoint.X) > 3d;
+            var moved = Math.Abs(e.GetPosition(sliderProgress).X - _seekDownPoint.X) > 3d;
             if (moved)
-                _mpv?.Send("seek", slider.Value / TicksPerSecond, "absolute+exact");
+                _mpv?.Send("seek", sliderProgress.Value / TicksPerSecond, "absolute+exact");
 
             _pendingSeekTicks = null;
             if (_wasPlaying) _mpv?.Send("set_property", "pause", false);

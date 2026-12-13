@@ -189,13 +189,16 @@
                             </TextBlock.Style>
                         </TextBlock>
                     </Button>
-                    <Slider x:Name="sliderProgress"
-                            Grid.Column="1"
-                            Margin="10,0"
-                            MinWidth="60"
-                            Maximum="{Binding MediaDurationTicks, ElementName=viewerPanel, Mode=OneWay}"
-                            Value="{Binding MediaPositionTicks, ElementName=viewerPanel, Mode=OneWay}"
-                            Style="{StaticResource PositionSliderStyle}" />
+                    <Grid x:Name="progressTrackArea"
+                          Grid.Column="1"
+                          Margin="10,0"
+                          Background="Transparent">
+                        <Slider x:Name="sliderProgress"
+                                MinWidth="60"
+                                Maximum="{Binding MediaDurationTicks, ElementName=viewerPanel, Mode=OneWay}"
+                                Value="{Binding MediaPositionTicks, ElementName=viewerPanel, Mode=OneWay}"
+                                Style="{StaticResource PositionSliderStyle}" />
+                    </Grid>
                     <TextBlock Grid.Column="2"
                                Style="{StaticResource TimeTextStyle}"
                                Text="{Binding MediaDurationTicks, ElementName=viewerPanel, Converter={StaticResource TimeTickToShortStringConverter}}"
